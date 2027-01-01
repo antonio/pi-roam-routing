@@ -1,0 +1,36 @@
+amends "package://github.com/jdx/hk/releases/download/v2.19.0/hk@2.19.0#/Config.pkl"
+
+local sources = List("**/*.ts", "**/*.tsx", "**/*.json")
+local formatters = new Mapping<String, Step> {
+  ["format"] {
+    glob = sources
+    exclude = "package-lock.json"
+    check = new CommandSpec { command = "node_modules/.bin/biome format {{files}}"; effect = "read" }
+    fix = new CommandSpec { command = "node_modules/.bin/biome format --write {{files}}"; effect = "write" }
+  }
+}
+
+local checks = (formatters) {
+  ["typecheck"] {
+    glob = sources
+    check = new CommandSpec { command = "node_modules/.bin/tsc --noEmit"; effect = "read" }
+  }
+  ["plugin"] {
+    glob = "**/*"
+    check = new CommandSpec { command = "node_modules/.bin/pi-roam plugin check ."; effect = "read" }
+  }
+  ["test"] {
+    glob = sources
+    check = new CommandSpec { command = "npm test"; effect = "read" }
+  }
+  ["browser"] {
+    glob = sources
+    check = new CommandSpec { command = "npm run browser"; effect = "read" }
+  }
+}
+
+hooks {
+  ["check"] { steps = checks }
+  ["pre-push"] { steps = checks }
+  ["fix"] { fix = true; steps = formatters }
+}
