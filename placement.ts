@@ -94,7 +94,7 @@ export async function placement(
 					throw rejected();
 				await access(job.desk, actor, root, stop);
 				const audience = await readers(job.desk, root, stop);
-				if (JSON.stringify(audience) !== job.audience) throw rejected();
+				if (JSON.stringify(audience.identity) !== job.audience) throw rejected();
 
 				/** Reject unrelated projects and private descendants, even when the sender owns them. */
 				async function allowed(id: WorkspaceId) {
@@ -113,12 +113,15 @@ export async function placement(
 					await allowed(target.project);
 					const thing = await access(id, actor, root, stop);
 					const participants = await readers(id, root, stop);
-					if (participants.some((person) => !audience.includes(person))) throw rejected();
+					if (participants.identity.some((id) => !audience.identity.includes(id))) throw rejected();
 					const agent = await root.get(AgentKind.contract, { workspace: id, thing });
 					if (!agent.main) throw rejected();
 					const branch = await guard(agent.main, (x) => x, root, stop);
 					if (!branch) throw rejected();
-					return { branch, parent: target.project, assignment: id };
+					return {
+						selected: { branch, parent: target.project, assignment: id },
+						count: participants.identity.length,
+					};
 				}
 				if (input.action === "options") {
 					// Read under the sender's grant and offer a name only if every coordinator reader can read it.
@@ -137,14 +140,16 @@ export async function placement(
 								try {
 									if (row.kind === Project.name) {
 										await allowed(row.workspace);
-										if (row.workspace !== job.project)
-											for (const person of audience)
+										if (row.workspace !== job.project) {
+											for (const person of audience.persons)
 												await place(row.workspace, { kind: "person", person, name: "" }, root, stop);
+											for (const session of audience.agents)
+												await place(row.workspace, { kind: "worker", session }, root, stop);
+										}
 										visible.push({ id: row.workspace, name: row.name, kind: "project" as const });
 									} else if (row.kind === SessionWorkspace.name) {
-										await candidate(sessionOf(row.workspace));
-										const shared = await readers(sessionOf(row.workspace), root, stop);
-										if (shared.length !== audience.length) continue;
+										const shared = await candidate(sessionOf(row.workspace));
+										if (shared.count !== audience.identity.length) continue;
 										visible.push({ id: row.workspace, name: row.name, kind: "session" as const });
 									}
 								} catch {
@@ -165,7 +170,7 @@ export async function placement(
 					if (input.action === "defer") {
 						current = await ledger.put({ ...job, status: "deferred", text: "" }, root);
 					} else if (input.action === "reuse") {
-						const selected = await candidate(input.target as SessionId);
+						const { selected } = await candidate(input.target as SessionId);
 						current = await ledger.put({ ...job, ...selected, status: "bound" }, root);
 					} else if (input.action === "create") {
 						const parent = input.target === "here" ? job.project : (input.target as WorkspaceId);
@@ -196,19 +201,19 @@ export async function placement(
 					} else throw rejected();
 				} else if (job.status === "creating") {
 					if (input.action === "suggest") {
-						const selected = await candidate(input.target as SessionId);
+						const { selected } = await candidate(input.target as SessionId);
 						if (selected.parent !== job.parent) throw rejected();
 						await ledger.put({ ...job, suggestion: selected.assignment }, root);
 						return { status: "creating" };
 					}
 					if (input.action !== "recover") return { status: "creating" };
-					const selected = await candidate(input.assignment);
+					const { selected } = await candidate(input.assignment);
 					if (selected.parent !== job.parent) throw rejected();
 					current = await ledger.put({ ...job, ...selected, status: "bound", suggestion: "" as SessionId }, root);
 				}
 				const author = { kind: "plugin", plugin: routing.name, name: "Project routing" } as const;
 				if (current.status === "bound") {
-					const selected = await candidate(current.assignment);
+					const { selected } = await candidate(current.assignment);
 					if (selected.parent !== current.parent) throw rejected();
 					if (!current.branch) current = await ledger.put({ ...current, branch: selected.branch }, root);
 					const text =

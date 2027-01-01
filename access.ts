@@ -2,6 +2,7 @@ import {
 	type Ctx,
 	type PiRoamPrincipal,
 	type SessionId,
+	ShareList,
 	type Watchable,
 	Workspace,
 	type WorkspaceId,
@@ -24,7 +25,7 @@ export async function guard<T, V>(signal: Watchable<T>, select: (value: T) => V,
 }
 
 /** Hold membership, name and visibility until the action finishes. */
-export async function place(id: WorkspaceId, actor: Person, root: Root, stop: AbortController) {
+export async function place(id: WorkspaceId, actor: PiRoamPrincipal, root: Root, stop: AbortController) {
 	const gives = await root.get(Gives, { workspace: id, callerKey: callerKey(actor) });
 	const ticks = await guard(gives.answers, (a) => a[id]?.ticks, root, stop);
 	if (!ticks) throw rejected();
@@ -47,7 +48,7 @@ export async function access(session: SessionId, actor: Person, root: Root, stop
 	return answer.agentThing as AgentThingId;
 }
 
-/** Freeze the actual set of people who can read the recipient transcript, including inherited roles. */
+/** Bind the people and other sessions with transcript Read, including inherited grants. The recipient’s own agents are implicit. */
 export async function readers(session: SessionId, root: Root, stop: AbortController) {
 	const people = await root.get(RolePersons, { workspace: "" as WorkspaceId });
 	const ids = await guard(people.persons, (x) => x, root, stop);
@@ -60,7 +61,28 @@ export async function readers(session: SessionId, root: Root, stop: AbortControl
 			return (await guard(ref.answer, (x) => x?.ticks.includes("read"), root, stop)) ? person : null;
 		}),
 	);
-	return allowed.filter((x) => x !== null);
+	const own = await root.get(SessionAccess, { session, callerKey: callerKey({ kind: "worker", session }) });
+	const answer = await guard(own.answer, (x) => x, root, stop);
+	if (!answer) throw rejected();
+	const share = await root.get(ShareList, { workspace: session, thing: answer.agentThing });
+	const others = await guard(
+		share.list,
+		(list) =>
+			list.rows
+				.flatMap((row) => (row.party.kind === "agent" && row.party.session !== session ? [row.party.session] : []))
+				.sort(),
+		root,
+		stop,
+	);
+	const agents: SessionId[] = [];
+	for (const other of others) {
+		const ref = await root.get(SessionAccess, { session, callerKey: callerKey({ kind: "worker", session: other }) });
+		if (await guard(ref.answer, (x) => x?.ticks.includes("read"), root, stop)) agents.push(other);
+	}
+	const persons = allowed.filter((x) => x !== null);
+	// Keep the previous fingerprint for routes without outside agents.
+	const identity = [...persons, ...agents.map((id) => callerKey({ kind: "worker", session: id }))];
+	return { persons, agents, identity };
 }
 
 /** A coordinator must still live directly in the opted-in project. */

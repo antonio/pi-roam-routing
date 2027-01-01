@@ -66,16 +66,19 @@ async function preview(
 		JSON.stringify({ brief: row.brief });
 	const address = { session: row.session, conversation: row.conversation, entry: row.entry };
 	const version = createHash("sha256")
-		.update(JSON.stringify([owner.request, owner.person, address, text, target, conversation, audience]))
+		.update(JSON.stringify([owner.request, owner.person, address, text, target, conversation, audience.identity]))
 		.digest("hex");
 	if (row.version && row.version !== version) throw rejected();
 	const review = {
 		version,
 		text,
 		project: target.name + " · " + target.project,
-		recipient: target.recipient + (target.private ? " (private)" : ""),
+		recipient:
+			target.recipient +
+			(target.private ? " (private)" : "") +
+			(audience.agents.length ? " · Other sessions with agent read access: " + audience.agents.length : ""),
 		destination: target.session,
-		readers: audience.length,
+		readers: audience.persons.length,
 	};
 	return { review, target, conversation, address, audience };
 }
@@ -233,7 +236,7 @@ export default defineFacet((host, self) => {
 								conversation,
 								project: target.project,
 								generation: target.generation,
-								audience: JSON.stringify(audience),
+								audience: JSON.stringify(audience.identity),
 								text: review.text,
 							},
 							root,

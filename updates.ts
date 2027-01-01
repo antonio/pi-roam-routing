@@ -26,7 +26,7 @@ export async function checkRoute(job: Job, root: Root, stop: AbortController) {
 		throw rejected();
 	for (const session of [job.source, job.desk, job.assignment]) await access(session, actor, root, stop);
 
-	if (JSON.stringify(await readers(job.desk, root, stop)) !== job.audience) throw rejected();
+	if (JSON.stringify((await readers(job.desk, root, stop)).identity) !== job.audience) throw rejected();
 	for (let current = job.parent; current !== job.project; ) {
 		const info = await place(current, actor, root, stop);
 		if (info.private || info.kind !== Project.name || !info.parent) throw rejected();

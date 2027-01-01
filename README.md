@@ -14,7 +14,7 @@ pi-roam plugin install "$PWD"
 
 Apply in Plugins if prompted. In Coding, open an existing session directly under the receiving project. A person with Share on both can open **Routes** below the composer and choose **Use this session as project coordinator**. To switch, stop coordinating in the old session first.
 
-In a different session, ask “Route the stuck valve to Garden. Include the valve 3 reading.” The agent calls `draft_route`. Open **Routes → Review**. Check the destination ID and reader count, source link and exact text. Cancel discards the draft. Confirm sends one plugin input, even to a replies-only inbox. It starts a model turn, grants nobody access and gives no permission to execute the work. The link opens the original exchange only for readers who already have access. Anyone with access to the receiving transcript can read the brief, including people added later.
+In a different session, ask “Route the stuck valve to Garden. Include the valve 3 reading.” The agent calls `draft_route`. Open **Routes → Review**. Check the destination ID, number of people and any other sessions whose agents have transcript access, source link and exact text. A change of readers before delivery invalidates the review. Cancel discards the draft. Confirm sends one plugin input, even to a replies-only inbox. It starts a model turn, grants nobody access and gives no permission to execute the work. The link opens the original exchange only for readers who already have access. Anyone with access to the receiving transcript can read the brief, including people added later.
 
 ## Placement
 

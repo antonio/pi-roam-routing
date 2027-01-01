@@ -202,6 +202,8 @@ test("only the sender can dispatch the exact review, once, while opted in", asyn
 	}, context);
 	server = await server.restart(context);
 	assert.equal((await act(5, "create", to.project)).status, "creating");
+	await act(5, "suggest", unrecorded);
+	server = await server.restart(context);
 	assert.equal((await act(5, "suggest", unrecorded)).status, "creating");
 	await (await server.client(me, context)).root(async (ctx) => {
 		const ref = await ctx.get(Routes, { session: from.session });
@@ -209,7 +211,15 @@ test("only the sender can dispatch the exact review, once, while opted in", asyn
 		assert.equal(pending.assignment, undefined);
 		assert.equal(pending.suggestion, unrecorded);
 		await assert.rejects(ref.recover!({ request: key, assignment: from.session }, ctx));
+		await ref.recover!({ request: key, assignment: unrecorded }, ctx);
+	}, context);
+	server = await server.restart(context);
+	await (await server.client(me, context)).root(async (ctx) => {
+		const ref = await ctx.get(Routes, { session: from.session });
 		assert.equal((await ref.recover!({ request: key, assignment: unrecorded }, ctx)).status, "assigned");
+		const feed = await ctx.get(AgentConversation, { session: unrecorded, conversation: ROOT_CONVERSATION });
+		const rows = await feed.entries!({ limit: 100, order: "descending" }, ctx);
+		assert.equal(rows.items.filter((row) => (row as { kind: string }).kind === Opening.kind).length, 1);
 		assert.equal((await ref.receipt!({ request: key }, ctx)).assignment, unrecorded);
 	}, context);
 	/** A report must come from the bound assignment. A terminal result can't regress to a question. */
