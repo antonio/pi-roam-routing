@@ -1,0 +1,7 @@
+{
+	"name": "test.branch",
+	"version": "0.1.0",
+	"title": "Synthetic branch",
+	"description": "Create a branch in a disposable test session.",
+	"requires": ["pi.harness"]
+}

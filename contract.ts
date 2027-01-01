@@ -44,7 +44,20 @@ export const Placement = {
 	name: str({ max: 150 }),
 };
 export const Phase = oneOf("waiting", "creating", "bound", "assigned", "deferred");
+export const ReportFields = {
+	request: Key,
+	sequence: int({ min: 1, max: 999999 }),
+	kind: oneOf("question", "result"),
+	text: str({ min: 1, max: 2000 }),
+};
+export const Report = obj({ ...ReportFields, conversation: ConversationKey });
+/** A single assignment's next question or final result, scoped to its operation and conversation. */
+export type Report = Static<typeof Report>;
+export const Delivery = oneOf("pending", "delivered", "failed");
+export const Latest = obj({ ...ReportFields, delivery: Delivery });
+export const Update = routing.entry<{ request: string; sequence: number; kind: string }>("update");
 export const Outcome = obj({
+	update: opt(Latest),
 	status: Phase,
 	assignment: opt(SessionId),
 	suggestion: opt(SessionId),
@@ -63,6 +76,7 @@ export const Routes = routing.remote("routes", {
 	admission: obj({}),
 	state: { requests: arr(Summary) },
 	methods: {
+		report: method(Report, Delivery),
 		place: method(Choice, Outcome),
 		receipt: method(obj({ request: Key }), Outcome),
 		recover: method(obj({ request: Key, assignment: SessionId }), Outcome),
@@ -74,7 +88,7 @@ export const Routes = routing.remote("routes", {
 		cancel: method(obj({ request: Key }), Status),
 	},
 	ticks: {
-		write: { gives: ["draft", "place"] },
+		write: { gives: ["draft", "place", "report"] },
 		person: { gives: ["requests", "receipt", "recover", "configure", "setting", "review", "confirm", "cancel"] },
 	},
 });

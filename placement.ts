@@ -76,9 +76,11 @@ export async function placement(
 				if (input.action === "receipt") {
 					if (job.assignment) await access(job.assignment, actor, root, stop);
 					if (job.suggestion) await access(job.suggestion, actor, root, stop);
+					const update = await ledger.latest({ request: job.request }, root);
 					return {
 						status: job.status,
 						...(job.assignment ? { assignment: job.assignment } : {}),
+						...(update ? { update } : {}),
 						...(job.suggestion ? { suggestion: job.suggestion } : {}),
 					};
 				}
@@ -212,7 +214,7 @@ export async function placement(
 					const text =
 						"Assignment " +
 						job.request +
-						" — for triage only; no execution approval.\n" +
+						" — for triage only; no execution approval. Call report_route with a question or final result.\n" +
 						current.text.slice(current.text.indexOf("\n") + 1);
 					await (await root.get(SessionControl, { session: current.assignment })).send(
 						{

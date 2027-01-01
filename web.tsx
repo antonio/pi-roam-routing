@@ -1,5 +1,5 @@
 import { defineFacet, type SessionId, type Static } from "@earendil-works/pi-roam/v1";
-import { type EntryRecord, useAction, useHeld, useLinks } from "@earendil-works/pi-roam/v1/web";
+import { type EntryRecord, useAction, useHeld, useLinks, useWorkspace } from "@earendil-works/pi-roam/v1/web";
 import {
 	composerPart,
 	entryRenderer,
@@ -7,7 +7,7 @@ import {
 	type ComposerButtonProps,
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type ComponentProps, useState, useRef } from "react";
-import { Handoff, Routes, type Review, Opening, Receipt, type Outcome } from "./contract.ts";
+import { Handoff, Routes, type Review, Opening, Receipt, Update, type Outcome } from "./contract.ts";
 
 /** The composer and the dialog both need a touch-sized target. */
 function Action({ style, ...props }: ComponentProps<"button">) {
@@ -51,6 +51,13 @@ function Source({
 	);
 }
 
+/** Stop showing a previously fetched result as soon as the assignment becomes unavailable. */
+function AssignmentDetails({ session, children }: { session: SessionId; children: React.ReactNode }) {
+	const place = useWorkspace(session, ["info"] as const);
+	if (place.kind !== "ready" || !place.held.data.info.present) return null;
+	return children;
+}
+
 /** A link is only returned to the original sender after checking current access. */
 function Result({ request, session }: { request: string; session: SessionId }) {
 	const links = useLinks();
@@ -68,13 +75,14 @@ function Result({ request, session }: { request: string; session: SessionId }) {
 				disabled={action.pending}
 				onClick={() =>
 					void action.run(async (ctx) => {
+						setResult(undefined);
 						const answer = await api.receipt({ request }, ctx);
 						setResult(answer);
 						setChosen(answer.suggestion ?? "");
 					})
 				}
 			>
-				Check placement
+				Check placement and updates
 			</Action>
 			{result && (
 				<div data-placement-state={result.status}>
@@ -109,11 +117,24 @@ function Result({ request, session }: { request: string; session: SessionId }) {
 						result.status
 					)}
 					{result.assignment && (
-						<p>
-							<a data-assignment="" href={links.href({ kind: "workspace", workspace: result.assignment })}>
-								Open assignment
-							</a>
-						</p>
+						<AssignmentDetails session={result.assignment}>
+							{result.update && (
+								<section data-latest={result.update.kind}>
+									<strong>
+										{result.update.kind === "question" ? "Input requested · no approval granted" : "Result"}
+									</strong>
+									<p style={{ whiteSpace: "pre-wrap" }}>{result.update.text}</p>
+									<small>Notice: {result.update.delivery}</small>
+								</section>
+							)}
+							{result.assignment && (
+								<p>
+									<a data-assignment="" href={links.href({ kind: "workspace", workspace: result.assignment })}>
+										Open assignment
+									</a>
+								</p>
+							)}
+						</AssignmentDetails>
 					)}
 				</div>
 			)}
@@ -273,6 +294,12 @@ export default defineFacet((_host, self) => {
 				<Panel key={where.session + where.conversation} session={where.session} conversation={where.conversation} />
 			) : null,
 	});
+	entryRenderer(self, Update, ({ entry, session }) => (
+		<section data-update={entry.data.kind}>
+			<strong>Assignment {entry.data.kind} · no approval granted</strong>{" "}
+			<Result session={session} request={entry.data.request} />
+		</section>
+	));
 	entryRenderer(self, Opening, ({ entry }) => <section data-opening="">{entry.data.text}</section>);
 	entryRenderer(self, Receipt, ({ entry, session }) => (
 		<section data-receipt="">

@@ -2,8 +2,28 @@ import { obj, contribute, defineFacet } from "@earendil-works/pi-roam/v1";
 import { conversationKey, inputAuthor, drawnInput } from "@earendil-works/pi-roam/v1/harness";
 import { chord, defineExtension, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import { defineTool, HarnessPlugins } from "@earendil-works/pi-roam/v1/worker/harness";
-import { Draft, Routes, Placement, Handoff } from "./contract.ts";
+import { Draft, Routes, Placement, Handoff, Opening, ReportFields } from "./contract.ts";
 import { routing } from "./plugin.ts";
+
+import type { Context } from "@earendil-works/pi-roam/v1";
+import type { ToolExecutionApi as ToolApi } from "@earendil-works/pi-roam/v1/worker";
+/** Only the latest plugin input can stand in for an explicit request ID; quoted text is not evidence. */
+async function current(request: string, kind: string, api: ToolApi, context: Context) {
+	return request !== "latest"
+		? request
+		: await api.commit(async (tx) => {
+				const page = await tx.scanEntries({ conversationId: api.conversationId, order: "descending" }, 100);
+				for (const row of page.items) {
+					if (row.kind === kind) {
+						const data = drawnInput(row)?.data;
+						if (data && typeof data === "object" && "request" in data && typeof data.request === "string")
+							return data.request;
+					}
+					if (inputAuthor(row)) break;
+				}
+				throw new Error("No current handoff");
+			}, context);
+}
 
 export default defineFacet((host) => {
 	contribute(host, routing.id("agent"), (part) => {
@@ -12,6 +32,25 @@ export default defineFacet((host) => {
 			defineExtension({
 				name: routing.id("drafts"),
 				tools: [
+					defineTool({
+						name: "report_route",
+						direct: true,
+						scope: "main",
+						replay: "safe",
+						description:
+							"Report a concise question or terminal result from a routed assignment. Use its request ID (latest only for the just-received assignment), sequence starting at 1 and increasing by 1. Retry unchanged on failure. Forwarding does not authorize action.",
+						parameters: obj(ReportFields),
+						execute: async (args, api, context) => {
+							const request = await current(args.request, Opening.kind, api, context);
+							const session = worker.value.session;
+							const result = await chord(async (ctx) => {
+								const ref = await ctx.get(Routes, { session });
+								if (!ref.report) throw new Error("Not an assignment");
+								return ref.report({ ...args, request, conversation: conversationKey(api.conversationId) }, ctx);
+							}, context);
+							return { output: [{ type: "text", text: result }] };
+						},
+					}),
 					defineTool({
 						name: "place_route",
 						direct: true,
@@ -22,29 +61,7 @@ export default defineFacet((host) => {
 						parameters: obj(Placement),
 						execute: async (args, api, context) => {
 							const session = worker.value.session;
-							const request =
-								args.request !== "latest"
-									? args.request
-									: await api.commit(async (tx) => {
-											const page = await tx.scanEntries(
-												{ conversationId: api.conversationId, order: "descending" },
-												100,
-											);
-											for (const row of page.items) {
-												if (Handoff.is(row)) {
-													const data = drawnInput(row)?.data;
-													if (
-														data &&
-														typeof data === "object" &&
-														"request" in data &&
-														typeof data.request === "string"
-													)
-														return data.request;
-												}
-												if (inputAuthor(row)) break;
-											}
-											throw new Error("No current handoff");
-										}, context);
+							const request = await current(args.request, Handoff.kind, api, context);
 							const result = await chord(async (ctx) => {
 								const ref = await ctx.get(Routes, { session });
 								if (!ref.place) throw new Error("Placement unavailable");

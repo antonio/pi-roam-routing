@@ -24,6 +24,7 @@ import { match } from "./policy.ts";
 
 import { type Root, type Person, access, location, guard, readers } from "./access.ts";
 import { Ledger, serveLedger } from "./jobs.ts";
+import { checkRoute } from "./updates.ts";
 import { placement, register } from "./placement.ts";
 /** Re-resolve the visible name and bind the reviewed payload, audience and exact conversation. */
 async function preview(
@@ -81,7 +82,7 @@ async function preview(
 
 export default defineFacet((host, self) => {
 	const pending = new Map<AbortController, WorkspaceId>();
-	serveLedger(host);
+	serveLedger(host, pending);
 	serveStore(host, (project) => {
 		for (const [stop, id] of pending) if (id === project) stop.abort();
 	});
@@ -127,6 +128,28 @@ export default defineFacet((host, self) => {
 				}
 			}
 			return {
+				report: async (args, ctx) => {
+					if (principal.kind !== "worker" || principal.session !== session) throw rejected();
+					const stop = new AbortController();
+					const timer = setTimeout(() => stop.abort(), 10000);
+					try {
+						return await runtime.value.host.root(
+							async (root) => {
+								const ledger = await root.get(Ledger, {});
+								const job = await ledger.get({ request: args.request }, root);
+								if (!job || job.assignment !== session || job.branch !== args.conversation) throw rejected();
+								pending.set(stop, job.project);
+								await checkRoute(job, root, stop);
+								return ledger.submit(args, root);
+							},
+							withAbortSignal(stop.signal, ctx),
+						);
+					} finally {
+						clearTimeout(timer);
+						pending.delete(stop);
+						stop.abort();
+					}
+				},
 				place: (args, ctx) => placement(runtime.value.host, pending, principal, session, args, ctx),
 				receipt: ({ request }, ctx) =>
 					placement(runtime.value.host, pending, principal, session, { request, action: "receipt" }, ctx),

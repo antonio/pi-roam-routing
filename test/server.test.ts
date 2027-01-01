@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BACKGROUND_CONTEXT as context, sessionOf, until } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
-import { AgentConversation, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { callerKey, SessionAccess } from "@earendil-works/pi-roam/v1/server";
+import { AgentConversation, SessionWorkspace, AgentKind, type AgentThingId } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	ids,
 	owner,
@@ -13,13 +14,14 @@ import {
 	testModelProvider,
 	thingsStore,
 } from "@earendil-works/pi-roam/v1/testing";
+import { Branch } from "./fork/contract.ts";
 import { folder } from "./plugin.ts";
 import { Ledger } from "../jobs.ts";
-import { Handoff, Routes, Opening, Receipt } from "../contract.ts";
+import { Handoff, Routes, Opening, Receipt, Update } from "../contract.ts";
 
 // Use the same workspace, worker and client APIs that the host uses, across a server restart.
 test("only the sender can dispatch the exact review, once, while opted in", async (t) => {
-	let server = await testServer({ plugins: [folder, TEST_MODEL_PROVIDER] }, context);
+	let server = await testServer({ plugins: [folder, "test/fork", TEST_MODEL_PROVIDER] }, context);
 	t.after(async () => {
 		await server.close(context);
 		assert.deepEqual(server.errors, []);
@@ -209,5 +211,84 @@ test("only the sender can dispatch the exact review, once, while opted in", asyn
 		await assert.rejects(ref.recover!({ request: key, assignment: from.session }, ctx));
 		assert.equal((await ref.recover!({ request: key, assignment: unrecorded }, ctx)).status, "assigned");
 		assert.equal((await ref.receipt!({ request: key }, ctx)).assignment, unrecorded);
+	}, context);
+	/** A report must come from the bound assignment. A terminal result can't regress to a question. */
+	const report = (sequence: number, kind: "question" | "result", text: string, session = unrecorded) =>
+		server.host.root(
+			async (ctx) => {
+				const ref = await ctx.get(Routes, { session });
+				return ref.report!({ request: key, sequence, kind, text, conversation: ROOT_CONVERSATION }, ctx);
+			},
+			context,
+			{ principal: { kind: "worker", session } },
+		);
+	await assert.rejects(report(1, "result", "Forged.", to.session));
+	const question = "May I change the valve setting?";
+	const result = "Valve inspected; no changes made.";
+	// Fork a real top-level conversation, then change the default without changing the destination of updates.
+	const branch = await server.host.root(
+		async (ctx) => (await ctx.get(Branch, { session: from.session })).fork({ conversation: ROOT_CONVERSATION }, ctx),
+		context,
+	);
+	assert.notEqual(branch, ROOT_CONVERSATION);
+	await (await server.client(me, context)).root(async (ctx) => {
+		const access = await ctx.get(SessionAccess, { session: from.session, callerKey: callerKey(me) });
+		const current = await until(access.answer, (x) => x !== null, ctx);
+		const agent = await ctx.get(AgentKind.contract, {
+			workspace: from.session,
+			thing: current!.agentThing as AgentThingId,
+		});
+		await agent.setMain!({ conversation: branch }, ctx);
+		assert.equal(await until(agent.main!, (x) => x === branch, ctx), branch);
+	}, context);
+	await report(1, "question", question);
+	/** Wait for Chord's two durable notification deliveries; the case timeout is the hang guard. */
+	async function received(expected: string) {
+		await (await server.client(me, context)).root(async (ctx) => {
+			const ref = await ctx.get(Routes, { session: from.session });
+			for (;;) {
+				const event = (await ref.receipt!({ request: key }, ctx)).update;
+				if (event?.delivery === "delivered") {
+					assert.equal(event.text, expected);
+					return;
+				}
+				assert.notEqual(event?.delivery, "failed");
+				await new Promise<void>((resolve) => setImmediate(resolve));
+			}
+		}, context);
+	}
+	await received(question);
+	await report(2, "result", result);
+	server = await server.restart(context);
+	await received(result);
+	await report(2, "result", result);
+	await assert.rejects(report(1, "question", question));
+	await assert.rejects(report(3, "question", "Again?"));
+	await received(result);
+	await (await server.client(guest, context)).root(async (ctx) => {
+		const ref = await ctx.get(Routes, { session: from.session });
+		await assert.rejects(ref.receipt!({ request: key }, ctx));
+	}, context);
+	await (await server.client(me, context)).root(async (ctx) => {
+		const other = await ctx.get(AgentConversation, { session: from.session, conversation: branch });
+		const untouched = await other.entries!({ limit: 100, order: "descending" }, ctx);
+		assert.ok(!untouched.items.some((x: unknown) => (x as { kind: string }).kind === Update.kind));
+		for (const session of [to.session, from.session]) {
+			const feed = await ctx.get(AgentConversation, { session, conversation: ROOT_CONVERSATION });
+			const rows = await feed.entries!({ limit: 100, order: "descending" }, ctx);
+			const notices = rows.items.filter((x: unknown) => (x as { kind: string }).kind === Update.kind);
+			assert.equal(notices.length, 2);
+			assert.ok(!JSON.stringify(notices).includes(result));
+		}
+	}, context);
+	await (await thingsStore(server.host, context)).removeWorkspace({ workspace: unrecorded }, context);
+	await server.host.root(async (ctx) => {
+		const jobs = await ctx.get(Ledger, {});
+		while (await jobs.get({ request: key }, ctx)) await new Promise<void>((resolve) => setImmediate(resolve));
+		assert.equal(await jobs.latest({ request: key }, ctx), null);
+	}, context);
+	await (await server.client(me, context)).root(async (ctx) => {
+		const ref = await ctx.get(Routes, { session: from.session });
+		await assert.rejects(ref.receipt!({ request: key }, ctx));
 	}, context);
 });
