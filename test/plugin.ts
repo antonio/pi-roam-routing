@@ -11,6 +11,9 @@ before(async () => {
 		"policy.ts",
 		"server.ts",
 		"store.ts",
+		"jobs.ts",
+		"placement.ts",
+		"access.ts",
 		"web.tsx",
 		"worker.ts",
 	])

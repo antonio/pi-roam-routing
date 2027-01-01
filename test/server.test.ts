@@ -1,12 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-	BACKGROUND_CONTEXT as context,
-	sessionOf,
-	until,
-	type SessionId,
-	type WorkspaceId,
-} from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, sessionOf, until } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
 import { AgentConversation, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
@@ -20,7 +14,8 @@ import {
 	thingsStore,
 } from "@earendil-works/pi-roam/v1/testing";
 import { folder } from "./plugin.ts";
-import { Handoff, Routes } from "../contract.ts";
+import { Ledger } from "../jobs.ts";
+import { Handoff, Routes, Opening, Receipt } from "../contract.ts";
 
 // Use the same workspace, worker and client APIs that the host uses, across a server restart.
 test("only the sender can dispatch the exact review, once, while opted in", async (t) => {
@@ -74,6 +69,7 @@ test("only the sender can dispatch the exact review, once, while opted in", asyn
 			await ref.draft!(payload, ctx);
 			await ref.draft!({ ...payload, brief: "Overwritten" }, ctx);
 			await ref.draft!({ ...payload, request: from.session + ":2" }, ctx);
+			for (const suffix of [3, 4, 5]) await ref.draft!({ ...payload, request: from.session + ":" + suffix }, ctx);
 		},
 		context,
 		{ principal: { kind: "worker", session: from.session } },
@@ -108,6 +104,10 @@ test("only the sender can dispatch the exact review, once, while opted in", asyn
 		const current = { request, version: (await ref.review!({ request }, ctx)).version };
 		const results = await Promise.all([ref.confirm!(current, ctx), ref.confirm!(current, ctx)]);
 		assert.deepEqual(results, ["delivered", "delivered"]);
+		for (const suffix of [3, 4, 5]) {
+			const key = from.session + ":" + suffix;
+			await ref.confirm!({ request: key, version: (await ref.review!({ request: key }, ctx)).version }, ctx);
+		}
 		return current;
 	}, context);
 	assert.deepEqual(server.errors, []);
@@ -117,6 +117,97 @@ test("only the sender can dispatch the exact review, once, while opted in", asyn
 		assert.equal(await ref.confirm!(decision, ctx), "delivered");
 		const feed = await ctx.get(AgentConversation, { session: to.session, conversation: ROOT_CONVERSATION });
 		const page = await feed.entries!({ limit: 100, order: "descending" }, ctx);
-		assert.equal(page.items.filter((x: unknown) => (x as { kind: string }).kind === Handoff.kind).length, 1);
+		assert.equal(page.items.filter((x: unknown) => (x as { kind: string }).kind === Handoff.kind).length, 4);
+	}, context);
+	/** A worker must be the designated coordinator; even it can place each handoff only once. */
+	const act = (
+		suffix: number,
+		action: "create" | "reuse" | "defer" | "retry" | "suggest",
+		target: string,
+		session = to.session,
+	) =>
+		server.host.root(
+			async (ctx) => {
+				const ref = await ctx.get(Routes, { session });
+				return ref.place!(
+					{
+						conversation: ROOT_CONVERSATION,
+						request: from.session + ":" + suffix,
+						action,
+						target,
+						name: "Inspect valve",
+					},
+					ctx,
+				);
+			},
+			context,
+			{ principal: { kind: "worker", session } },
+		);
+	await assert.rejects(act(1, "create", to.project, from.session));
+	await assert.rejects(act(1, "create", from.project));
+	const nested = await (await thingsStore(server.host, context)).makeWorkspace(
+		{
+			workspace: to.project,
+			kind: Project.name,
+			name: "Restricted",
+			input: { folder: ids.folder(server.home), private: true },
+			by,
+		},
+		context,
+	);
+	await assert.rejects(act(1, "create", nested));
+	await assert.rejects(act(1, "reuse", to.session));
+	const created = await act(1, "create", to.project);
+	assert.equal(created.status, "assigned");
+	assert.deepEqual(await act(1, "create", to.project), created);
+	assert.equal((await act(3, "defer", "")).status, "deferred");
+	await (await server.client(me, context)).root(async (ctx) => {
+		const ref = await ctx.get(Routes, { session: from.session });
+		const placed = await ref.receipt!({ request }, ctx);
+		assert.ok(placed.assignment);
+		assert.equal(placed.status, "assigned");
+		const workspace = await (await thingsStore(server.host, context)).workspace(placed.assignment, context);
+		assert.equal(workspace?.parent, to.project);
+		assert.equal(workspace?.private, true);
+		const feed = await ctx.get(AgentConversation, { session: placed.assignment, conversation: ROOT_CONVERSATION });
+		const page = await feed.entries!({ limit: 100, order: "descending" }, ctx);
+		assert.equal(page.items.filter((x: unknown) => (x as { kind: string }).kind === Opening.kind).length, 1);
+		const source = await ctx.get(AgentConversation, { session: from.session, conversation: ROOT_CONVERSATION });
+		const rows = await source.entries!({ limit: 100, order: "descending" }, ctx);
+		assert.equal(rows.items.filter((x: unknown) => (x as { kind: string }).kind === Receipt.kind).length, 2);
+		assert.equal((await act(4, "reuse", placed.assignment)).status, "assigned");
+		assert.equal((await ref.receipt!({ request: from.session + ":4" }, ctx)).assignment, placed.assignment);
+	}, context);
+	// Model a committed make whose reply was lost: no session ID is in the durable reservation.
+	const key = from.session + ":5";
+	const unrecorded = await server.host.root(async (ctx) => {
+		const ledger = await ctx.get(Ledger, {});
+		const job = await ledger.get({ request: key }, ctx);
+		assert.ok(job);
+		await ledger.put({ ...job, parent: to.project, status: "creating" }, ctx);
+		return sessionOf(
+			await (await thingsStore(server.host, context)).makeWorkspace(
+				{
+					workspace: to.project,
+					kind: SessionWorkspace.name,
+					name: "Inspect valve",
+					input: { shared: false, model: { provider, model: "faux-1", thinking: "off" } },
+					by,
+				},
+				context,
+			),
+		);
+	}, context);
+	server = await server.restart(context);
+	assert.equal((await act(5, "create", to.project)).status, "creating");
+	assert.equal((await act(5, "suggest", unrecorded)).status, "creating");
+	await (await server.client(me, context)).root(async (ctx) => {
+		const ref = await ctx.get(Routes, { session: from.session });
+		const pending = await ref.receipt!({ request: key }, ctx);
+		assert.equal(pending.assignment, undefined);
+		assert.equal(pending.suggestion, unrecorded);
+		await assert.rejects(ref.recover!({ request: key, assignment: from.session }, ctx));
+		assert.equal((await ref.recover!({ request: key, assignment: unrecorded }, ctx)).status, "assigned");
+		assert.equal((await ref.receipt!({ request: key }, ctx)).assignment, unrecorded);
 	}, context);
 });

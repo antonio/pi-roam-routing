@@ -1,8 +1,8 @@
-import { contribute, defineFacet } from "@earendil-works/pi-roam/v1";
-import { conversationKey, inputAuthor } from "@earendil-works/pi-roam/v1/harness";
+import { obj, contribute, defineFacet } from "@earendil-works/pi-roam/v1";
+import { conversationKey, inputAuthor, drawnInput } from "@earendil-works/pi-roam/v1/harness";
 import { chord, defineExtension, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import { defineTool, HarnessPlugins } from "@earendil-works/pi-roam/v1/worker/harness";
-import { Draft, Routes } from "./contract.ts";
+import { Draft, Routes, Placement, Handoff } from "./contract.ts";
 import { routing } from "./plugin.ts";
 
 export default defineFacet((host) => {
@@ -12,6 +12,47 @@ export default defineFacet((host) => {
 			defineExtension({
 				name: routing.id("drafts"),
 				tools: [
+					defineTool({
+						name: "place_route",
+						direct: true,
+						scope: "main",
+						replay: "safe",
+						description:
+							"For a Project routing handoff only. Use request from the plugin header (latest for the most recent handoff; here for its project). First call options and judge whether a suitable session already exists. Choose reuse (target=session ID), create (target=project ID, name=short title), defer, or retry. When creating is uncertain only suggest an existing session for the sender to verify. Never execute the brief. Use empty strings for unused target and name.",
+						parameters: obj(Placement),
+						execute: async (args, api, context) => {
+							const session = worker.value.session;
+							const request =
+								args.request !== "latest"
+									? args.request
+									: await api.commit(async (tx) => {
+											const page = await tx.scanEntries(
+												{ conversationId: api.conversationId, order: "descending" },
+												100,
+											);
+											for (const row of page.items) {
+												if (Handoff.is(row)) {
+													const data = drawnInput(row)?.data;
+													if (
+														data &&
+														typeof data === "object" &&
+														"request" in data &&
+														typeof data.request === "string"
+													)
+														return data.request;
+												}
+												if (inputAuthor(row)) break;
+											}
+											throw new Error("No current handoff");
+										}, context);
+							const result = await chord(async (ctx) => {
+								const ref = await ctx.get(Routes, { session });
+								if (!ref.place) throw new Error("Placement unavailable");
+								return ref.place({ ...args, request, conversation: conversationKey(api.conversationId) }, ctx);
+							}, context);
+							return { output: [{ type: "text", text: JSON.stringify(result) }] };
+						},
+					}),
 					defineTool({
 						name: "draft_route",
 						direct: true,

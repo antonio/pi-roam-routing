@@ -1,13 +1,34 @@
-import { defineFacet, type SessionId } from "@earendil-works/pi-roam/v1";
-import { type EntryRecord, useAction, useHeld } from "@earendil-works/pi-roam/v1/web";
+import { defineFacet, type SessionId, type Static } from "@earendil-works/pi-roam/v1";
+import { type EntryRecord, useAction, useHeld, useLinks } from "@earendil-works/pi-roam/v1/web";
 import {
 	composerPart,
 	entryRenderer,
 	TranscriptEntryLink,
 	type ComposerButtonProps,
 } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useState, useRef } from "react";
-import { Handoff, Routes, type Review } from "./contract.ts";
+import { type ComponentProps, useState, useRef } from "react";
+import { Handoff, Routes, type Review, Opening, Receipt, type Outcome } from "./contract.ts";
+
+/** The composer and the dialog both need a touch-sized target. */
+function Action({ style, ...props }: ComponentProps<"button">) {
+	const primary = "data-confirm" in props;
+	return (
+		<button
+			{...props}
+			style={{
+				background: primary ? "#185647" : "transparent",
+				color: primary ? "white" : "inherit",
+				border: "1px solid GrayText",
+				borderRadius: 10,
+				padding: "8px 12px",
+				minHeight: 44,
+				cursor: "pointer",
+				margin: 2,
+				...style,
+			}}
+		/>
+	);
+}
 
 /** Keep navigation on Roam's own entry-link provider. */
 function Source({
@@ -30,6 +51,77 @@ function Source({
 	);
 }
 
+/** A link is only returned to the original sender after checking current access. */
+function Result({ request, session }: { request: string; session: SessionId }) {
+	const links = useLinks();
+	const hold = useHeld(Routes, { session }, ["requests"] as const);
+	const api = hold.kind === "ready" ? hold.held.can.person : undefined;
+	const action = useAction(api);
+	const [result, setResult] = useState<Static<typeof Outcome>>();
+	const [chosen, setChosen] = useState("");
+	if (!api || hold.kind !== "ready" || !hold.held.data.requests.some((x) => x.request === request)) return null;
+	return (
+		<>
+			<Action
+				data-placement=""
+				type="button"
+				disabled={action.pending}
+				onClick={() =>
+					void action.run(async (ctx) => {
+						const answer = await api.receipt({ request }, ctx);
+						setResult(answer);
+						setChosen(answer.suggestion ?? "");
+					})
+				}
+			>
+				Check placement
+			</Action>
+			{result && (
+				<div data-placement-state={result.status}>
+					{result.status === "creating" ? (
+						<>
+							<p>Creation uncertain. Verify the existing session before sending. A suggestion is not proof.</p>
+							<label>
+								Verified session ID
+								<input value={chosen} onChange={(e) => setChosen(e.target.value)} />
+							</label>
+							{chosen && (
+								<>
+									<a href={links.href({ kind: "workspace", workspace: chosen as SessionId })}>
+										Inspect session
+									</a>
+									<Action
+										type="button"
+										disabled={action.pending}
+										onClick={() =>
+											void action.run(async (ctx) => {
+												await api.recover({ request, assignment: chosen as SessionId }, ctx);
+												setResult(await api.receipt({ request }, ctx));
+											})
+										}
+									>
+										Confirm existing session and send
+									</Action>
+								</>
+							)}
+						</>
+					) : (
+						result.status
+					)}
+					{result.assignment && (
+						<p>
+							<a data-assignment="" href={links.href({ kind: "workspace", workspace: result.assignment })}>
+								Open assignment
+							</a>
+						</p>
+					)}
+				</div>
+			)}
+			{action.error && <p>Placement unavailable. Verify access and try again.</p>}
+		</>
+	);
+}
+
 /** One composer's private list, destroyed on session change or loss of access. */
 function Panel({ session, conversation }: Required<Pick<ComposerButtonProps["where"], "session" | "conversation">>) {
 	const hold = useHeld(Routes, { session }, ["requests"] as const);
@@ -45,7 +137,7 @@ function Panel({ session, conversation }: Required<Pick<ComposerButtonProps["whe
 	const count = requests.filter((x) => x.status !== "delivered").length;
 	return (
 		<>
-			<button
+			<Action
 				type="button"
 				data-routes=""
 				data-drafts={count || undefined}
@@ -56,7 +148,7 @@ function Panel({ session, conversation }: Required<Pick<ComposerButtonProps["whe
 				}}
 			>
 				Routes {count || ""}
-			</button>
+			</Action>
 			<dialog
 				data-routing=""
 				ref={dialog}
@@ -71,29 +163,28 @@ function Panel({ session, conversation }: Required<Pick<ComposerButtonProps["whe
 					overflowWrap: "anywhere",
 				}}
 			>
-				<style>
-					{
-						"dialog[data-routing] button,[data-routes]{border:1px solid color-mix(in srgb,currentColor 30%,transparent);border-radius:12px;background:transparent;color:inherit;font:inherit;padding:8px 14px;min-height:42px;cursor:pointer}dialog[data-routing] [data-confirm]{color:white;background:#185647}dialog[data-routing] button:disabled{opacity:.55}dialog[data-routing]::backdrop{background:#15241e66}dialog[data-routing] hr{opacity:.25;margin-block:18px}dialog[data-routing] a,[data-handoff] a{color:inherit;text-decoration:underline}dialog[data-routing] p{margin:12px 0}dialog[data-routing] header{line-height:42px}dialog[data-routing] button{margin:2px}"
-					}
-				</style>
 				<header>
-					<button type="button" style={{ float: "right" }} onClick={() => dialog.current?.close()}>
+					<Action type="button" style={{ float: "right" }} onClick={() => dialog.current?.close()}>
 						Close
-					</button>
+					</Action>
 					<strong>Project routing</strong>
 				</header>
 				{requests.length === 0 && <p>Ask the agent to route a brief to a project.</p>}
 				{requests.map((row) => (
 					<section key={row.request} style={{ paddingBlock: 12 }}>
-						<strong data-status={row.status}>
-							{row.status === "delivered" ? "Delivered · awaiting placement" : row.status}
-						</strong>
+						<strong data-status={row.status}>{row.status === "delivered" ? "Delivered" : row.status}</strong>
 						<p>
 							<Source {...row} session={session} />
 						</p>
+						{row.status === "delivered" && <Result request={row.request} session={session} />}
 						{row.status !== "delivered" &&
 							(review?.request === row.request ? (
 								<div data-preview="">
+									<p>
+										Allow this coordinator to see eligible session names, defer, reuse a session, or create a
+										private one as you in this project or an accessible non-private subproject. Only this
+										brief can be forwarded. No execution approval.
+									</p>
 									<strong>
 										{review.project} → {review.recipient}
 									</strong>
@@ -102,7 +193,7 @@ function Panel({ session, conversation }: Required<Pick<ComposerButtonProps["whe
 										read access
 									</p>
 									<p style={{ whiteSpace: "pre-wrap" }}>{review.text}</p>
-									<button
+									<Action
 										type="button"
 										disabled={action.pending}
 										data-confirm=""
@@ -113,10 +204,10 @@ function Panel({ session, conversation }: Required<Pick<ComposerButtonProps["whe
 										}
 									>
 										{row.status === "pending" ? "Retry delivery" : "Confirm and send"}
-									</button>
+									</Action>
 								</div>
 							) : (
-								<button
+								<Action
 									type="button"
 									data-review=""
 									disabled={action.pending}
@@ -130,17 +221,17 @@ function Panel({ session, conversation }: Required<Pick<ComposerButtonProps["whe
 									}
 								>
 									Review
-								</button>
+								</Action>
 							))}
 						{row.status === "draft" && (
-							<button
+							<Action
 								type="button"
 								disabled={action.pending}
 								data-cancel=""
 								onClick={() => void action.run((ctx) => api.cancel({ request: row.request }, ctx))}
 							>
 								Cancel draft
-							</button>
+							</Action>
 						)}
 					</section>
 				))}
@@ -152,7 +243,7 @@ function Panel({ session, conversation }: Required<Pick<ComposerButtonProps["whe
 					<p>Another session coordinates this project.</p>
 				) : (
 					setting && (
-						<button
+						<Action
 							type="button"
 							disabled={action.pending}
 							data-designate={setting === "none" ? "" : undefined}
@@ -165,7 +256,7 @@ function Panel({ session, conversation }: Required<Pick<ComposerButtonProps["whe
 							}
 						>
 							{setting === "here" ? "Stop coordinating" : "Use this session as project coordinator"}
-						</button>
+						</Action>
 					)
 				)}
 			</dialog>
@@ -182,6 +273,12 @@ export default defineFacet((_host, self) => {
 				<Panel key={where.session + where.conversation} session={where.session} conversation={where.conversation} />
 			) : null,
 	});
+	entryRenderer(self, Opening, ({ entry }) => <section data-opening="">{entry.data.text}</section>);
+	entryRenderer(self, Receipt, ({ entry, session }) => (
+		<section data-receipt="">
+			<strong>Routing: {entry.data.status}</strong> <Result session={session} request={entry.data.request} />
+		</section>
+	));
 	entryRenderer(self, Handoff, ({ entry }) => (
 		<section data-handoff="">
 			<p style={{ whiteSpace: "pre-wrap" }}>{entry.data.text}</p>

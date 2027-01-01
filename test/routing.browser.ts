@@ -38,6 +38,24 @@ for (const viewport of [PHONE, DESKTOP])
 			},
 			ctx,
 		);
+		const coordinator = await testModelProvider(
+			server,
+			{
+				workspace: store.pi,
+				by: page.as,
+				name: "Planner",
+				script: [
+					callAnswer("place_route", {
+						request: "latest",
+						action: "create",
+						target: "here",
+						name: "Check the valve",
+					}),
+					"Placed.",
+				],
+			},
+			ctx,
+		);
 		/** A fresh project and session with the scripted model; no external account. */
 		async function place(name: string) {
 			const project = await store.makeWorkspace(
@@ -49,7 +67,10 @@ for (const viewport of [PHONE, DESKTOP])
 					workspace: project,
 					kind: SessionWorkspace.name,
 					name: name + " desk",
-					input: { shared: false, model: { provider, model: "faux-1", thinking: "off" } },
+					input: {
+						shared: false,
+						model: { provider: name === "Garden" ? coordinator : provider, model: "faux-1", thinking: "off" },
+					},
 					by,
 				},
 				ctx,
@@ -84,6 +105,16 @@ for (const viewport of [PHONE, DESKTOP])
 		assert.ok((await browser.text("[data-handoff]")).includes(brief));
 		assert.ok(!(await browser.text("[data-transcript]")).includes("apricots"));
 		assert.equal(await browser.evaluate("document.querySelectorAll('[data-handoff]').length"), 1);
+		await browser.wait(
+			"document.querySelector('[data-transcript-answer=final]') && !document.querySelector('[data-composer-stop]')",
+		);
 		await browser.click("[data-handoff] a");
 		await browser.wait("document.querySelector('[data-transcript]')?.textContent.includes('apricots')");
+		await browser.settled("[data-receipt] [data-placement]");
+		await browser.click("[data-receipt] [data-placement]");
+		await browser.settled("[data-receipt] [data-assignment]");
+		await browser.screenshot(`previews/receipt-${viewport.width}.png`);
+		await browser.click("[data-receipt] [data-assignment]");
+		await browser.settled("[data-opening]");
+		assert.ok((await browser.text("[data-opening]")).includes(brief));
 	});

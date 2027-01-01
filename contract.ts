@@ -1,5 +1,6 @@
 import {
 	arr,
+	opt,
 	int,
 	method,
 	obj,
@@ -32,10 +33,28 @@ export const Review = obj({
 /** The exact fields rendered in both the preview and the coordinator's transcript. */
 export type Review = Static<typeof Review>;
 /** A committed plugin input; the entry address grants no access. */
-export const Handoff = routing.entry<Static<typeof Address> & { text: string }>("brief");
+export const Handoff = routing.entry<Static<typeof Address> & { text: string; request: string }>("brief");
 /** Schema for a committed source exchange. */
 const Address = obj(Origin);
 export const Summary = obj({ request: Key, conversation: ConversationKey, entry: Origin.entry, status: Status });
+export const Placement = {
+	request: Key,
+	action: oneOf("options", "create", "reuse", "suggest", "retry", "defer"),
+	target: str({ max: 200 }),
+	name: str({ max: 150 }),
+};
+export const Phase = oneOf("waiting", "creating", "bound", "assigned", "deferred");
+export const Outcome = obj({
+	status: Phase,
+	assignment: opt(SessionId),
+	suggestion: opt(SessionId),
+	choices: opt(arr(obj({ id: WorkspaceId, name: str(), kind: oneOf("session", "project") }))),
+});
+/** The coordinator can choose where to put the confirmed brief, never replace its text. */
+export type Choice = Static<typeof Choice>;
+const Choice = obj({ ...Placement, conversation: ConversationKey });
+export const Opening = routing.entry<{ text: string; request: string }>("opening");
+export const Receipt = routing.entry<{ request: string; status: string }>("receipt");
 /** Server actions scoped to one session; worker and person ticks never overlap. */
 export const Routes = routing.remote("routes", {
 	version: 1,
@@ -44,6 +63,9 @@ export const Routes = routing.remote("routes", {
 	admission: obj({}),
 	state: { requests: arr(Summary) },
 	methods: {
+		place: method(Choice, Outcome),
+		receipt: method(obj({ request: Key }), Outcome),
+		recover: method(obj({ request: Key, assignment: SessionId }), Outcome),
 		draft: method(obj({ ...Operation, ...Fields })),
 		configure: method(obj({ action: oneOf("designate", "revoke") })),
 		setting: method(obj({}), oneOf("here", "other", "none")),
@@ -52,8 +74,8 @@ export const Routes = routing.remote("routes", {
 		cancel: method(obj({ request: Key }), Status),
 	},
 	ticks: {
-		write: { gives: ["draft"] },
-		person: { gives: ["requests", "configure", "setting", "review", "confirm", "cancel"] },
+		write: { gives: ["draft", "place"] },
+		person: { gives: ["requests", "receipt", "recover", "configure", "setting", "review", "confirm", "cancel"] },
 	},
 });
 export const Desk = { project: WorkspaceId, session: SessionId, generation: str() };
